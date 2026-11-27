@@ -1,48 +1,31 @@
-# JupyterLite site for Session 4
+# JupyterLite — Session 3
 
-Static website that runs the Session 4 notebooks completely in the browser
-(Python via Pyodide, no install, no login). Contents of `content/` are bundled:
+This repository is prepared to publish a static JupyterLite site on GitHub Pages. The GitHub Actions workflow builds the site on every push to `main` and sets the Pages base URL from the repository name, so it works both for a project site (`<owner>.github.io/<repo>/`) and an account site (`<owner>.github.io/`).
 
-- `S4_notebook.ipynb` – workshop notebook (5 cells)
-- `session_4_advanced_v2.ipynb` – advanced notebook (student version, no solutions)
-- `reference_data.csv` – reference recording (currently SYNTHETIC, see below)
+## Current content
 
-## Publish on GitHub Pages (about 10 min, once)
+`content/session_3.py` is a desktop application that uses Tkinter, Bluetooth, and the Capture2Go device library. JupyterLite runs Python in a browser through Pyodide; it cannot run those desktop and hardware dependencies. The source file can be included in the site for download/reference, but this repository currently has no executable notebook. Add a notebook written for the browser/Pyodide environment under `content/` to provide an interactive JupyterLite lesson.
 
-1. Create a repository (e.g. `s4-notebook`). Move `github_workflow_deploy.yml` to
-   `.github/workflows/deploy.yml` (a `.github` folder could not be written into the synced
-   folder from here), then push everything to the `main` branch.
-2. Repository → Settings → Pages → Source: **GitHub Actions**.
-3. The workflow builds the site (`jupyter lite build --contents content --output-dir dist`)
-   and deploys it. Takes 2–3 min; the URL is shown in the Actions run.
+## Publish on a new GitHub repository
 
-## Build locally / host on the institute web server
+1. Create the new repository on GitHub and push this project to its `main` branch. For example, after creating the empty repository:
+
+   ```bash
+   git remote set-url origin https://github.com/<owner>/<new-repository>.git
+   git push -u origin main
+   ```
+
+2. In the new repository, open **Settings → Pages** and set the source to **GitHub Actions**.
+3. Wait for the **Build and deploy JupyterLite** workflow to finish. The deployment summary and **Settings → Pages** show the new URL. The workflow does not change the repository remote or publish anything until a push is made.
+
+## Build locally
+
+Use Python 3.11, matching the deployment workflow:
 
 ```bash
 python -m pip install -r requirements.txt
 jupyter lite build --contents content --output-dir dist
-python -m http.server -d dist 8000        # test: http://localhost:8000/lab/index.html
+python -m http.server -d dist 8000
 ```
 
-Copy the `dist/` folder to any static web server (no server-side code needed).
-
-## Direct link for the students
-
-```
-https://<host>/<path>/lab/index.html?path=S4_notebook.ipynb
-```
-
-`?path=` opens the notebook directly (tested on jupyterlite.github.io/demo, 23.11.2026).
-Put this link into `LINK` in `make_pdfs.py` (or write it on the board) and rebuild the PDFs.
-
-## Updating content
-
-Replace a file in `content/` and push (or rebuild). Note: students who already opened the
-site keep their own browser copy of a notebook they edited; new files appear automatically.
-
-## Reference CSV
-
-`reference_data.csv` is a synthetic placeholder in the exact Capture2Go export format
-(`time_s, signal_1 … signal_6`, comma separator, dot decimal, 4 decimals, 200 Hz;
-signal_1–3 = accelerometer m/s², signal_4–6 = gyroscope °/s), made with
-`make_reference_csv.py`. Replace it with Timo's real recording under the same name.
+Open `http://localhost:8000/lab/`. The workflow supplies the correct repository-specific `--base-url` for GitHub Pages; the local build above uses the root path.
