@@ -1,22 +1,21 @@
-# JupyterLite — Session 3
+# IMU — JupyterLite browser dashboard
 
-This repository is prepared to publish a static JupyterLite site on GitHub Pages. The GitHub Actions workflow builds the site on every push to `main` and sets the Pages base URL from the repository name, so it works both for a project site (`<owner>.github.io/<repo>/`) and an account site (`<owner>.github.io/`).
+This repository publishes a static JupyterLite site on GitHub Pages. The workflow builds on pushes to `main` and sets the Pages base URL from the repository name.
 
 ## Current content
 
-`content/session_3.py` is a desktop application that uses Tkinter, Bluetooth, and the Capture2Go device library. JupyterLite runs Python in a browser through Pyodide; it cannot run those desktop and hardware dependencies. The source file can be included in the site for download/reference, but this repository currently has no executable notebook. Add a notebook written for the browser/Pyodide environment under `content/` to provide an interactive JupyterLite lesson.
+`content/imu_dashboard.html` is the browser version of the sensor interface. Open it at:
 
-## Publish on a new GitHub repository
+**https://jmnavas1404.github.io/imu/files/imu_dashboard.html**
 
-1. Create the new repository on GitHub and push this project to its `main` branch. For example, after creating the empty repository:
+It uses the browser's Web Bluetooth API, draws live gyroscope, accelerometer, and magnetometer charts, and downloads recorded samples as CSV. The connection implementation follows the published Capture2Go BLE service/characteristic UUIDs and serial protocol. The original `content/session_3.py` remains as the desktop version; Tkinter itself cannot run in a browser.
 
-   ```bash
-   git remote set-url origin https://github.com/<owner>/<new-repository>.git
-   git push -u origin main
-   ```
+Bluetooth requires a secure HTTPS page and a browser that implements Web Bluetooth (use recent Chrome or Edge). Connect from the dashboard's button so the browser can show its device chooser. The browser may ask the user to grant sensor access again. JupyterLite does not need to install `capture2go` for this page.
 
-2. In the new repository, open **Settings → Pages** and set the source to **GitHub Actions**.
-3. Wait for the **Build and deploy JupyterLite** workflow to finish. The deployment summary and **Settings → Pages** show the new URL. The workflow does not change the repository remote or publish anything until a push is made.
+## Publish on GitHub Pages
+
+1. In the repository, open **Settings → Pages** and set the source to **GitHub Actions**.
+2. Push the changes to `main`. The **Build and deploy JupyterLite** workflow builds the site and publishes it; its deployment summary shows the site URL.
 
 ## Build locally
 
@@ -28,4 +27,4 @@ jupyter lite build --contents content --output-dir dist
 python -m http.server -d dist 8000
 ```
 
-Open `http://localhost:8000/lab/`. The workflow supplies the correct repository-specific `--base-url` for GitHub Pages; the local build above uses the root path.
+Open `http://localhost:8000/files/imu_dashboard.html` to preview the dashboard. Browsers block Web Bluetooth on plain local HTTP; use the deployed HTTPS URL for a real sensor connection. The JupyterLite workbench is at `http://localhost:8000/lab/`.

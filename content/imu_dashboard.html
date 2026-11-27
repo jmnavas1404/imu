@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Capture2Go IMU · Browser Dashboard</title>
+  <style>
+    :root { color-scheme: light; --blue:#00569e; --orange:#e8822a; --ink:#263445; --muted:#68778a; --line:#dce3eb; --panel:#fff; --bg:#eef2f7; --green:#27823c; }
+    * { box-sizing:border-box }
+    body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif }
+    header { padding:20px clamp(16px,4vw,48px); color:#fff; background:var(--blue) }
+    header h1 { margin:0 0 4px; font-size:clamp(20px,3vw,28px) }
+    header p { margin:0; opacity:.88 }
+    main { width:min(1280px,100%); margin:auto; padding:20px clamp(12px,3vw,32px) 40px }
+    .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; box-shadow:0 2px 8px #18324a0a }
+    .controls { display:flex; flex-wrap:wrap; align-items:end; gap:12px }
+    label { display:grid; gap:5px; color:var(--muted); font-size:13px }
+    input { min-width:180px; padding:10px 11px; border:1px solid #bdc8d5; border-radius:7px; font:inherit }
+    button { border:0; border-radius:7px; padding:11px 16px; color:#fff; background:var(--blue); font:600 14px system-ui,sans-serif; cursor:pointer }
+    button:hover { filter:brightness(.93) }
+    button:disabled { opacity:.5; cursor:not-allowed }
+    button.secondary { background:#58677a }
+    button.record { background:var(--green) }
+    .status { margin:12px 0 0; color:var(--muted); min-height:1.5em }
+    .status[data-kind="ok"] { color:var(--green) }
+    .status[data-kind="error"] { color:#b42318 }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr)); gap:14px }
+    .chart-card { min-width:0 }
+    .chart-card h2 { margin:0 0 2px; font-size:16px }
+    .chart-card p { margin:0 0 8px; color:var(--muted); font-size:12px }
+    canvas { display:block; width:100%; height:190px }
+    .values { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:10px }
+    .value { padding:12px; border:1px solid var(--line); border-radius:9px }
+    .value h3 { margin:0 0 8px; color:var(--muted); font-size:13px }
+    .axes { display:flex; justify-content:space-between; gap:8px; font-variant-numeric:tabular-nums; font-size:13px }
+    .axes span { white-space:nowrap }
+    .axes b { color:var(--blue) }
+    .note { color:var(--muted); font-size:13px }
+    @media(max-width:600px) { .controls>* { flex:1 1 100% } input,button { width:100% } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Capture2Go · IMU dashboard</h1>
+    <p>Live Bluetooth sensor data in your browser</p>
+  </header>
+  <main>
+    <section class="panel">
+      <div class="controls">
+        <label>Student name <input id="student" autocomplete="name" placeholder="Optional"></label>
+        <label>Student ID <input id="studentId" placeholder="Optional"></label>
+        <button id="connect">Connect Bluetooth sensor</button>
+        <button id="disconnect" class="secondary" disabled>Disconnect</button>
+        <button id="record" class="record" disabled>Start recording</button>
+        <button id="download" class="secondary" disabled>Download CSV</button>
+      </div>
+      <p id="status" class="status" role="status">Ready. Turn on the sensor, then connect.</p>
+      <p class="note">Use Chrome or Edge on a secure HTTPS page. The browser asks you to select the Capture2Go sensor. Keep this page open while streaming.</p>
+    </section>
+
+    <section class="panel values" aria-label="Current readings">
+      <div class="value"><h3 id="gyroLabel">Signal A · Gyroscope (°/s)</h3><div class="axes" id="gyroValues"></div></div>
+      <div class="value"><h3 id="accelLabel">Signal B · Accelerometer (m/s²)</h3><div class="axes" id="accelValues"></div></div>
+      <div class="value"><h3 id="magLabel">Signal C · Magnetometer (µT)</h3><div class="axes" id="magValues"></div></div>
+      <div class="value"><h3>Packets received</h3><div id="packetCount">0</div></div>
+    </section>
+
+    <section class="grid">
+      <article class="panel chart-card"><h2>Gyroscope</h2><p>Angular velocity · degrees per second</p><canvas id="gyroChart"></canvas></article>
+      <article class="panel chart-card"><h2>Accelerometer</h2><p>Linear acceleration · m/s²</p><canvas id="accelChart"></canvas></article>
+      <article class="panel chart-card"><h2>Magnetometer</h2><p>Magnetic field · µT</p><canvas id="magChart"></canvas></article>
+    </section>
+  </main>
+  <script>
+  (() => {
+    "use strict";
+    const UUID = {
+      service: "80030001-e629-4c98-9324-aa7fc0c66de7",
+      rx: "80030002-e629-4c98-9324-aa7fc0c66de7",
+      tx: "80030003-e629-4c98-9324-aa7fc0c66de7"
+    };
+    const SAMPLE_RATE = 200, WINDOW_SAMPLES = 400;
+    const COLORS = ["#00569e", "#e8822a", "#27823c"];
+    const $ = id => document.getElementById(id);
+    const state = { device:null, server:null, rx:null, tx:null, recording:false, records:[], elapsed:0, packets:0, bytes:[], buffers:[[],[],[]], lastDraw:0 };
+
+    function status(message, kind="") { $("status").textContent = message; $("status").dataset.kind = kind; }
+    function setButtons() {
+      const connected = !!state.device?.gatt?.connected;
+      $("connect").disabled = connected;
+      $("disconnect").disabled = !connected;
+      $("record").disabled = !connected;
+      $("record").textContent = state.recording ? `Stop recording (${state.records.length} samples)` : "Start recording";
+      $("download").disabled = state.records.length === 0;
+    }
+    function writeU16(view, offset, value) { view.setUint16(offset, value, true); }
+    function crc32(bytes) {
+      let crc = 0xffffffff;
+      for (const byte of bytes) {
+        crc ^= byte;
+        for (let k=0;k<8;k++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    }
+    function serialPackage(header, payload=new Uint8Array()) {
+      const bytes = new Uint8Array(8 + payload.length), view = new DataView(bytes.buffer);
+      bytes[0] = 0x02;
+      writeU16(view, 6, header);
+      bytes[5] = payload.length;
+      bytes.set(payload, 8);
+      const covered = bytes.subarray(6);
+      view.setUint32(1, crc32(covered), true);
+      return bytes;
+    }
+    async function sendPackage(header, payload) {
+      if (!state.rx) throw new Error("Bluetooth RX characteristic is not connected");
+      const bytes = serialPackage(header, payload);
+      if (state.rx.writeValueWithResponse) await state.rx.writeValueWithResponse(bytes);
+      else if (state.rx.writeValue) await state.rx.writeValue(bytes);
+      else await state.rx.writeValueWithoutResponse(bytes);
+    }
+    function makeMeasurementMode() {
+      // Capture2Go DataMeasurementMode (30 bytes), fullPackedMode=200 Hz, status every second.
+      const payload = new Uint8Array(30), view = new DataView(payload.buffer);
+      view.setBigInt64(0, 0n, true); // apply immediately
+      payload[10] = 1;               // fullPackedMode: MODE_200HZ
+      payload[14] = 1;               // statusMode: one second
+      return payload;
+    }
+    function appendBytes(chunk) {
+      for (const b of chunk) state.bytes.push(b);
+      while (state.bytes.length && state.bytes[0] !== 0x02) state.bytes.shift();
+      while (state.bytes.length >= 8) {
+        if (state.bytes[0] !== 0x02) { state.bytes.shift(); continue; }
+        const size = state.bytes[5], total = 8 + size;
+        if (state.bytes.length < total) return;
+        const frame = Uint8Array.from(state.bytes.splice(0,total));
+        const view = new DataView(frame.buffer);
+        const expected = view.getUint32(1,true), actual = crc32(frame.subarray(6));
+        if (expected !== actual) { status("A BLE frame failed its checksum; waiting for the next packet.", "error"); continue; }
+        const header = view.getUint16(6,true), payload = frame.subarray(8);
+        if (header === 0x0221) handleFullPacked(payload);
+        else if (header === 0xffff) status(`Sensor reported error (${payload[0] ?? "?"}).`, "error");
+      }
+    }
+    function handleNotification(event) {
+      const data = new Uint8Array(event.target.value.buffer, event.target.value.byteOffset, event.target.value.byteLength);
+      if (!data.length) return;
+      // BLE prefix is 0xFF for zero real-time packages, 0xFE for one, etc.
+      // Both real-time and send-buffer frames use the same serial frame format.
+      appendBytes(data.subarray(1));
+    }
+    function handleFullPacked(payload) {
+      if (payload.length < 163) return;
+      const view = new DataView(payload.buffer,payload.byteOffset,payload.byteLength);
+      const gyr=[], acc=[], mag=[];
+      const gyrScale = 2000 * Math.PI / 180 / 32768;
+      const accScale = 16 / 32768 * 9.81;
+      const magScale = 1 / 16;
+      for (let i=0;i<8;i++) {
+        const g=[], a=[], m=[];
+        for (let axis=0;axis<3;axis++) {
+          g.push(view.getInt16(8 + (i*3+axis)*2,true) * gyrScale * 180 / Math.PI);
+          a.push(view.getInt16(56 + (i*3+axis)*2,true) * accScale);
+          m.push(view.getInt16(104 + (i*3+axis)*2,true) * magScale);
+        }
+        gyr.push(g); acc.push(a); mag.push(m);
+      }
+      pushBatch(0,gyr); pushBatch(1,acc); pushBatch(2,mag);
+      if (state.recording) for (let i=0;i<8;i++) {
+        state.records.push([state.elapsed,...acc[i],...gyr[i]]);
+        state.elapsed += 1 / SAMPLE_RATE;
+      }
+      state.packets++;
+      $("packetCount").textContent = String(state.packets);
+      const names = ["X","Y","Z"];
+      for (const [id,batch] of [["gyroValues",gyr],["accelValues",acc],["magValues",mag]]) {
+        $(id).innerHTML = names.map((n,i)=>`<span>${n} <b>${batch[7][i].toFixed(2)}</b></span>`).join("");
+      }
+      if (state.recording) setButtons();
+      const now = performance.now();
+      if (now - state.lastDraw > 45) { drawCharts(); state.lastDraw = now; }
+    }
+    function pushBatch(index,batch) {
+      state.buffers[index].push(...batch);
+      if (state.buffers[index].length > WINDOW_SAMPLES) state.buffers[index].splice(0,state.buffers[index].length-WINDOW_SAMPLES);
+    }
+    function drawChart(id,index) {
+      const canvas = $(id), rect = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+      if (!rect.width) return;
+      canvas.width = Math.round(rect.width*dpr); canvas.height = Math.round(190*dpr);
+      const ctx=canvas.getContext("2d"); ctx.scale(dpr,dpr);
+      const w=rect.width,h=190,pad={l:36,r:8,t:8,b:20};
+      ctx.clearRect(0,0,w,h); ctx.font="11px system-ui"; ctx.strokeStyle="#e2e8f0"; ctx.fillStyle="#68778a";
+      const data=state.buffers[index], maxAbs=Math.max(1,...data.flat().map(Math.abs))*1.15;
+      for(let j=0;j<5;j++){ const y=pad.t+j*(h-pad.t-pad.b)/4; ctx.beginPath();ctx.moveTo(pad.l,y);ctx.lineTo(w-pad.r,y);ctx.stroke();ctx.fillText((maxAbs*(1-j/2)).toFixed(0),2,y+4); }
+      for(let axis=0;axis<3;axis++){
+        ctx.beginPath();ctx.strokeStyle=COLORS[axis];ctx.lineWidth=1.5;
+        data.forEach((row,i)=>{const x=pad.l+i*(w-pad.l-pad.r)/Math.max(1,WINDOW_SAMPLES-1);const y=pad.t+(h-pad.t-pad.b)*(0.5-row[axis]/(2*maxAbs));if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});ctx.stroke();
+      }
+    }
+    function drawCharts(){drawChart("gyroChart",0);drawChart("accelChart",1);drawChart("magChart",2);}
+    async function connect() {
+      if (!window.isSecureContext) { status("Bluetooth needs HTTPS. Open this dashboard from the GitHub Pages HTTPS URL.","error"); return; }
+      if (!navigator.bluetooth) { status("Web Bluetooth is unavailable in this browser. Use a recent Chrome or Edge browser.","error"); return; }
+      try {
+        status("Choose your sensor in the Bluetooth dialog…");
+        const device = await navigator.bluetooth.requestDevice({filters:[{services:[UUID.service]}]});
+        state.device=device;
+        device.addEventListener("gattserverdisconnected",()=>{state.server=state.rx=state.tx=null;state.recording=false;setButtons();status("Sensor disconnected.");});
+        state.server=await device.gatt.connect();
+        const service=await state.server.getPrimaryService(UUID.service);
+        state.rx=await service.getCharacteristic(UUID.rx);
+        state.tx=await service.getCharacteristic(UUID.tx);
+        await state.tx.startNotifications();
+        state.tx.addEventListener("characteristicvaluechanged",handleNotification);
+        status(`Connected to ${device.name || "Capture2Go sensor"}; configuring 200 Hz stream…`);
+        // Set sensor clock, measurement mode and begin streaming.
+        const timestamp=BigInt(Date.now())*1000000n, timePayload=new Uint8Array(8);
+        new DataView(timePayload.buffer).setBigInt64(0,timestamp,true);
+        await sendPackage(0x0152); // abort a stream left active by an earlier session
+        await sendPackage(0x0170,timePayload);
+        await sendPackage(0x0120,makeMeasurementMode());
+        await sendPackage(0x0150);
+        status(`Streaming from ${device.name || "Capture2Go sensor"}. Press Start recording when ready.`,"ok");
+        setButtons();
+      } catch(error) {
+        status(`${error.name || "Connection error"}: ${error.message || error}`,"error");
+        if (state.device?.gatt?.connected) state.device.gatt.disconnect();
+        setButtons();
+      }
+    }
+    async function disconnect() {
+      try { if (state.rx && state.device?.gatt?.connected) await sendPackage(0x0152); } catch (_) { /* sensor may already be gone */ }
+      if (state.device?.gatt?.connected) state.device.gatt.disconnect();
+      state.recording=false; setButtons(); status("Disconnected.");
+    }
+    function startRecording() { state.records=[];state.elapsed=0;state.recording=true;setButtons();status("Recording samples. Press Download CSV when you are done.","ok"); }
+    function downloadCsv() {
+      if (!state.records.length) return;
+      const rows=[["time_s","signal_1","signal_2","signal_3","signal_4","signal_5","signal_6"],...state.records];
+      const csv=rows.map(row=>row.map(v=>Number(v).toFixed(4)).join(",")).join("\r\n");
+      const blob=new Blob([csv],{type:"text/csv;charset=utf-8"}),url=URL.createObjectURL(blob),a=document.createElement("a");
+      const safe=(($("student").value||"student")+"_"+($("studentId").value||"imu")).replace(/[^a-z0-9_-]+/gi,"_");
+      a.href=url;a.download=`${safe}_${new Date().toISOString().replace(/[:.]/g,"-")}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      state.recording=false;setButtons();status(`Downloaded ${state.records.length} samples as CSV.`,"ok");
+    }
+    $("connect").addEventListener("click",connect);
+    $("disconnect").addEventListener("click",disconnect);
+    $("record").addEventListener("click",()=>{
+      if (state.recording) { state.recording=false;setButtons();status(`Recording stopped at ${state.records.length} samples. Download the CSV when ready.`,"ok"); }
+      else startRecording();
+    });
+    $("download").addEventListener("click",downloadCsv);
+    window.addEventListener("resize",drawCharts);
+    setButtons(); drawCharts();
+  })();
+  </script>
+</body>
+</html>
