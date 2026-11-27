@@ -49,13 +49,14 @@
       <div class="controls">
         <label>Student name <input id="student" autocomplete="name" placeholder="Optional"></label>
         <label>Student ID <input id="studentId" placeholder="Optional"></label>
+        <label>Sensor name <input id="sensorName" placeholder="e.g. IMU_3dbe7"></label>
         <button id="connect">Connect Bluetooth sensor</button>
         <button id="disconnect" class="secondary" disabled>Disconnect</button>
         <button id="record" class="record" disabled>Start recording</button>
         <button id="download" class="secondary" disabled>Download CSV</button>
       </div>
       <p id="status" class="status" role="status">Ready. Turn on the sensor, then connect.</p>
-      <p class="note">Use Chrome or Edge on a secure HTTPS page. The browser asks you to select the Capture2Go sensor. Keep this page open while streaming.</p>
+      <p class="note">Browser Bluetooth is available only in some browser/system combinations. For Firefox, Safari, or Linux browsers without Web Bluetooth, run the local Python bridge and open this same dashboard at <code>http://127.0.0.1:8765</code>.</p>
     </section>
 
     <section class="panel values" aria-label="Current readings">
@@ -82,11 +83,11 @@
     const SAMPLE_RATE = 200, WINDOW_SAMPLES = 400;
     const COLORS = ["#00569e", "#e8822a", "#27823c"];
     const $ = id => document.getElementById(id);
-    const state = { device:null, server:null, rx:null, tx:null, recording:false, records:[], elapsed:0, packets:0, bytes:[], buffers:[[],[],[]], lastDraw:0 };
+    const state = { device:null, server:null, rx:null, tx:null, localConnected:false, localEvents:null, recording:false, records:[], elapsed:0, packets:0, bytes:[], buffers:[[],[],[]], lastDraw:0 };
 
     function status(message, kind="") { $("status").textContent = message; $("status").dataset.kind = kind; }
     function setButtons() {
-      const connected = !!state.device?.gatt?.connected;
+      const connected = state.localConnected || !!state.device?.gatt?.connected;
       $("connect").disabled = connected;
       $("disconnect").disabled = !connected;
       $("record").disabled = !connected;
@@ -166,6 +167,9 @@
         }
         gyr.push(g); acc.push(a); mag.push(m);
       }
+      handleSamples(gyr,acc,mag);
+    }
+    function handleSamples(gyr,acc,mag) {
       pushBatch(0,gyr); pushBatch(1,acc); pushBatch(2,mag);
       if (state.recording) for (let i=0;i<8;i++) {
         state.records.push([state.elapsed,...acc[i],...gyr[i]]);
@@ -201,8 +205,40 @@
     }
     function drawCharts(){drawChart("gyroChart",0);drawChart("accelChart",1);drawChart("magChart",2);}
     async function connect() {
+      if (["localhost","127.0.0.1","::1"].includes(location.hostname)) {
+        try {
+          const response = await fetch("/api/health", {cache:"no-store"});
+          if (response.ok) {
+            const backend = await response.json();
+            if (backend.backend === "capture2go-python") return connectLocal();
+          }
+        } catch (_) { /* Not the local bridge; try browser Bluetooth below. */ }
+      }
+      return connectBluetooth();
+    }
+    async function connectLocal() {
+      const deviceName=$("sensorName").value.trim();
+      if (!deviceName) { status("Enter the sensor name, e.g. IMU_3dbe7.","error");return; }
+      try {
+        status("Starting the local Bluetooth connection…");
+        const response=await fetch("/api/connect",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({device_name:deviceName})});
+        if (!response.ok) { const body=await response.json();throw new Error(body.detail||"Could not start the local connection"); }
+        state.localConnected=true;state.packets=0;$("packetCount").textContent="0";setButtons();
+        state.localEvents=new EventSource("/api/events");
+        state.localEvents.onmessage=event=>{
+          const item=JSON.parse(event.data);
+          if(item.type==="status") status(item.message);
+          else if(item.type==="connected") status(item.message,"ok");
+          else if(item.type==="samples") handleSamples(item.gyr,item.acc,item.mag);
+          else if(item.type==="error") status(item.message,"error");
+          else if(item.type==="disconnected") { state.localConnected=false;state.recording=false;setButtons();status(item.message);state.localEvents.close(); }
+        };
+        state.localEvents.onerror=()=>status("Lost the local bridge stream. Check that the Python bridge is still running.","error");
+      } catch(error) { state.localConnected=false;setButtons();status(error.message||String(error),"error"); }
+    }
+    async function connectBluetooth() {
       if (!window.isSecureContext) { status("Bluetooth needs HTTPS. Open this dashboard from the GitHub Pages HTTPS URL.","error"); return; }
-      if (!navigator.bluetooth) { status("Web Bluetooth is unavailable in this browser. Use a recent Chrome or Edge browser.","error"); return; }
+      if (!navigator.bluetooth) { status("This browser has no Web Bluetooth. Run local_bridge.py on this computer, then open http://127.0.0.1:8765 instead.","error"); return; }
       try {
         status("Choose your sensor in the Bluetooth dialog…");
         const device = await navigator.bluetooth.requestDevice({filters:[{services:[UUID.service]}]});
@@ -231,6 +267,10 @@
       }
     }
     async function disconnect() {
+      if (state.localConnected) {
+        try { await fetch("/api/disconnect",{method:"POST"}); } catch (_) { /* bridge may already have stopped */ }
+        state.localEvents?.close();state.localEvents=null;state.localConnected=false;state.recording=false;setButtons();status("Disconnected from the local bridge.");return;
+      }
       try { if (state.rx && state.device?.gatt?.connected) await sendPackage(0x0152); } catch (_) { /* sensor may already be gone */ }
       if (state.device?.gatt?.connected) state.device.gatt.disconnect();
       state.recording=false; setButtons(); status("Disconnected.");

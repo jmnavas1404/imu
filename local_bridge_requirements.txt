@@ -1,0 +1,4 @@
+# Install only on computers that need the cross-browser local Bluetooth bridge.
+capture2go
+fastapi>=0.115,<1
+uvicorn>=0.34,<1
